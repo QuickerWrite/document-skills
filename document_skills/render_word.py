@@ -703,22 +703,17 @@ def render_word(
             )
             p_pr = p._p.get_or_add_pPr()
             shading = OxmlElement("w:shd")
-            shading.set(
-                qn("w:fill"),
-                str(
-                    node.get("background_color")
-                    or ("F3F4F6" if kind == "code" else "F8FAFC")
-                ).lstrip("#"),
-            )
+            bg_default = (243, 244, 246) if kind == "code" else (248, 250, 252)
+            bg_rgb = parse_hex_color(node.get("background_color"), default=bg_default) or bg_default
+            shading.set(qn("w:fill"), "%02X%02X%02X" % bg_rgb)
             p_pr.append(shading)
             if kind == "quote":
                 borders = OxmlElement("w:pBdr")
                 left = OxmlElement("w:left")
                 left.set(qn("w:val"), "single")
                 left.set(qn("w:sz"), "16")
-                left.set(
-                    qn("w:color"), str(node.get("border_color") or "94A3B8").lstrip("#")
-                )
+                border_rgb = parse_hex_color(node.get("border_color"), default=(148, 163, 184)) or (148, 163, 184)
+                left.set(qn("w:color"), "%02X%02X%02X" % border_rgb)
                 borders.append(left)
                 p_pr.append(borders)
             _add_text_run(
@@ -784,6 +779,8 @@ def render_word(
                     (sum(_cell_span(cell) for cell in row) for row in rows_data),
                     default=1,
                 )
+                if len(rows_data) > 2000 or cols > 64 or len(rows_data) * cols > 20000:
+                    raise ValueError("Word 表格尺寸超过处理上限")
                 table = doc.add_table(rows=len(rows_data), cols=cols)
                 table_options = (
                     render_options.get("table")
@@ -835,18 +832,14 @@ def render_word(
                                 cell.width = Inches(float(column_widths[grid_index]))
                             except (TypeError, ValueError):
                                 pass
-                        background = (
-                            str(cell_config.get("background_color") or "")
-                            .strip()
-                            .lstrip("#")
-                        )
-                        if background:
+                        bg_rgb = parse_hex_color(cell_config.get("background_color"), default=None)
+                        if bg_rgb is not None:
                             tc_pr = cell._tc.get_or_add_tcPr()
                             shading = tc_pr.find(qn("w:shd"))
                             if shading is None:
                                 shading = OxmlElement("w:shd")
                                 tc_pr.append(shading)
-                            shading.set(qn("w:fill"), background)
+                            shading.set(qn("w:fill"), "%02X%02X%02X" % bg_rgb)
 
                         paragraph = cell.paragraphs[0]
                         paragraph.clear()
@@ -1016,7 +1009,8 @@ def render_word(
             bottom = OxmlElement("w:bottom")
             bottom.set(qn("w:val"), "single")
             bottom.set(qn("w:sz"), str(max(2, min(int(node.get("size") or 6), 48))))
-            bottom.set(qn("w:color"), str(node.get("color") or "B8B8B8").lstrip("#"))
+            rule_rgb = parse_hex_color(node.get("color"), default=(184, 184, 184)) or (184, 184, 184)
+            bottom.set(qn("w:color"), "%02X%02X%02X" % rule_rgb)
             borders.append(bottom)
             p_pr.append(borders)
 

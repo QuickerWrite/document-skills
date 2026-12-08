@@ -328,15 +328,18 @@ def _render_layout_elements(
         from pptx.enum.dml import MSO_FILL, MSO_COLOR_TYPE
 
         for shape in reversed(list(slide.shapes)):
+            fill = getattr(shape, "fill", None)
+            if fill is None or None in (shape.left, shape.top, shape.width, shape.height):
+                continue
             if (
                 shape.left <= left
                 and shape.top <= top
                 and shape.left + shape.width >= left + width
                 and shape.top + shape.height >= top + height
-                and shape.fill.type == MSO_FILL.SOLID
-                and shape.fill.fore_color.type == MSO_COLOR_TYPE.RGB
+                and fill.type == MSO_FILL.SOLID
+                and fill.fore_color.type == MSO_COLOR_TYPE.RGB
             ):
-                return _contrast_safe(c, tuple(shape.fill.fore_color.rgb))
+                return _contrast_safe(c, tuple(fill.fore_color.rgb))
         if has_background_image:
             # 不可预测的照片 → 对深色/中间色强制使用白色
             lum = (0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]) / 255
@@ -1374,13 +1377,13 @@ def render_ppt(
             # 而不是静默地额外添加一张空白幻灯片。
             if slide is None:
                 slide = _add_content_slide()
-            _apply_slide_background(slide, _resolve_slide_background(meta))
-            if background_image_bytes is not None:
-                _apply_slide_background_image(
-                    slide, background_image_bytes, slide_width, slide_height
-                )
-            slide_transition = str(meta.get("transition") or "fade").strip().lower()
-            _apply_slide_transition(slide, slide_transition)
+                _apply_slide_background(slide, _resolve_slide_background(meta))
+                if background_image_bytes is not None:
+                    _apply_slide_background_image(
+                        slide, background_image_bytes, slide_width, slide_height
+                    )
+                slide_transition = str(meta.get("transition") or "fade").strip().lower()
+                _apply_slide_transition(slide, slide_transition)
             _render_layout_elements(
                 slide,
                 fallback_elements,

@@ -50,15 +50,42 @@ def _guard_word_fields(root) -> None:
             raise ValueError("不处理会访问外部网络、文件或程序的 Word 字段")
 
 
+def _read_zip_member_bounded(
+    package: zipfile.ZipFile,
+    part: zipfile.ZipInfo,
+    *,
+    max_member_bytes: int,
+    remaining_total_bytes: int,
+    keep_bytes: bool,
+) -> tuple[bytes, int]:
+    """按块解压并强制校验真实解压字节数，防止伪造 ZipInfo.file_size 的解压炸弹。"""
+    cap = min(max_member_bytes, remaining_total_bytes)
+    chunks: list[bytes] = []
+    total = 0
+    with package.open(part) as stream:
+        while True:
+            chunk = stream.read(65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > cap:
+                raise ValueError("Office 文档解压后过大")
+            if keep_bytes:
+                chunks.append(chunk)
+    return (b"".join(chunks) if keep_bytes else b""), total
+
+
 def _guard_ooxml(data: bytes) -> None:
     """在 LO 打开之前拒绝解压炸弹、宏和链接资源。"""
     _bounded_bytes(data)
+    max_total_bytes = 250 * 1024 * 1024
+    max_member_bytes = 50 * 1024 * 1024
     try:
         with zipfile.ZipFile(BytesIO(data)) as package:
             parts = package.infolist()
             if (
                 len(parts) > 12000
-                or sum(item.file_size for item in parts) > 250 * 1024 * 1024
+                or sum(item.file_size for item in parts) > max_total_bytes
             ):
                 raise ValueError("Office 文档解压后过大")
             names = [item.filename for item in parts]
@@ -66,6 +93,7 @@ def _guard_ooxml(data: bytes) -> None:
                 raise ValueError("Duplicate ZIP members are not supported")
             if "[Content_Types].xml" not in names:
                 raise ValueError("Missing OOXML content types")
+            actual_total_bytes = 0
             for part in parts:
                 name = part.filename.lower()
                 if (
@@ -82,7 +110,7 @@ def _guard_ooxml(data: bytes) -> None:
                     raise ValueError(
                         "Embedded objects, ActiveX and signatures are unsupported"
                     )
-                if part.file_size > 50 * 1024 * 1024:
+                if part.file_size > max_member_bytes:
                     raise ValueError("Office 文档包含超大内部资源")
                 if (
                     "vbaproject" in name
@@ -97,16 +125,28 @@ def _guard_ooxml(data: bytes) -> None:
                     )
                 ):
                     raise ValueError("不处理包含宏或外部工作簿链接的 Office 文件")
+                needs_xml = name.endswith(".rels") or name.endswith(".xml")
+                member_bytes, member_size = _read_zip_member_bounded(
+                    package,
+                    part,
+                    max_member_bytes=max_member_bytes,
+                    remaining_total_bytes=max_total_bytes - actual_total_bytes,
+                    keep_bytes=needs_xml,
+                )
+                actual_total_bytes += member_size
                 if name.endswith(".rels"):
-                    root = ElementTree.fromstring(package.read(part))
+                    root = ElementTree.fromstring(member_bytes)
                     for rel in root:
                         if rel.get("TargetMode") == "External" and not rel.get(
                             "Type", ""
                         ).endswith("/hyperlink"):
                             raise ValueError("请先将文档外部引用资源嵌入文件后再转换")
                 if name.endswith(".xml"):
-                    root = ElementTree.fromstring(package.read(part))
-                    if name.startswith("word/"):
+                    root = ElementTree.fromstring(member_bytes)
+                    root_ns = root.tag.split("}", 1)[0][1:] if root.tag.startswith("{") else ""
+                    is_word_xml = name.startswith("word/") or "wordprocessingml" in root_ns.lower()
+                    is_sheet_xml = name.startswith("xl/") or "spreadsheetml" in root_ns.lower()
+                    if is_word_xml:
                         _guard_word_fields(root)
                     for node in root.iter():
                         if name == "[content_types].xml" and any(
@@ -116,12 +156,17 @@ def _guard_ooxml(data: bytes) -> None:
                                 "macrosheet",
                                 "vbaproject",
                                 "activex",
+                                "connections+xml",
+                                "externallink+xml",
+                                "querytable+xml",
+                                "dialogsheet+xml",
                             )
                         ):
                             raise ValueError(
-                                "Macro-enabled Office packages are unsupported"
+                                "Macro-enabled or externally linked Office packages are unsupported"
                             )
-                        if name.startswith("xl/") and node.tag.rsplit("}", 1)[-1] in {
+                        node_ns = node.tag.split("}", 1)[0][1:] if node.tag.startswith("{") else ""
+                        if (is_sheet_xml or "spreadsheetml" in node_ns.lower()) and node.tag.rsplit("}", 1)[-1] in {
                             "f",
                             "definedName",
                             "formula",
@@ -211,7 +256,8 @@ def _convert_office(
             target = folder / "out" / ("source." + output_format)
             if process.returncode != 0 or not target.is_file():
                 raise RuntimeError("Office PDF 转换失败，请检查文档或转换引擎")
-            output = _bounded_bytes(target.read_bytes())
+            with target.open("rb") as stream:
+                output = _bounded_bytes(stream.read(MAX_BYTES + 1))
             if output_format == "xlsx":
                 _guard_ooxml(output)
             elif not output.startswith(b"%PDF-"):
@@ -219,7 +265,10 @@ def _convert_office(
             return output
         finally:
             if process.poll() is None:
-                os.killpg(process.pid, signal.SIGKILL)
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
                 process.communicate()
 
 

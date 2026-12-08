@@ -18,6 +18,10 @@ def inspect_pptx(data, slide_number=None):
 
     _guard_ooxml(data)
     prs = Presentation(BytesIO(data))
+    slide_width = prs.slide_width or 0
+    slide_height = prs.slide_height or 0
+    if slide_width <= 0 or slide_height <= 0:
+        raise ValueError("Presentation slide dimensions are missing or invalid")
     pages = []
     for number, slide in enumerate(prs.slides, 1):
         if slide_number and number != slide_number:
@@ -27,10 +31,10 @@ def inspect_pptx(data, slide_number=None):
             item = {
                 "element_id": shape.shape_id,
                 "name": shape.name,
-                "x": shape.left / prs.slide_width * 100,
-                "y": shape.top / prs.slide_height * 100,
-                "w": shape.width / prs.slide_width * 100,
-                "h": shape.height / prs.slide_height * 100,
+                "x": (shape.left or 0) / slide_width * 100,
+                "y": (shape.top or 0) / slide_height * 100,
+                "w": (shape.width or 0) / slide_width * 100,
+                "h": (shape.height or 0) / slide_height * 100,
                 "text": shape.text if shape.has_text_frame else "",
                 "text_editable": shape.has_text_frame,
             }
@@ -112,11 +116,19 @@ def patch_pptx(data, patches):
                 off, ext = transform.find("a:off", NS), transform.find("a:ext", NS)
                 if off is None or ext is None:
                     raise ValueError("element geometry unavailable")
+                slide_width = prs.slide_width or 0
+                slide_height = prs.slide_height or 0
+                if slide_width <= 0 or slide_height <= 0:
+                    raise ValueError("Presentation slide dimensions are missing or invalid")
+                raw_x, raw_y = off.get("x"), off.get("y")
+                raw_cx, raw_cy = ext.get("cx"), ext.get("cy")
+                if None in (raw_x, raw_y, raw_cx, raw_cy):
+                    raise ValueError("element geometry unavailable")
                 values = {
-                    "x": int(off.get("x")) / prs.slide_width * 100,
-                    "y": int(off.get("y")) / prs.slide_height * 100,
-                    "w": int(ext.get("cx")) / prs.slide_width * 100,
-                    "h": int(ext.get("cy")) / prs.slide_height * 100,
+                    "x": int(raw_x) / slide_width * 100,
+                    "y": int(raw_y) / slide_height * 100,
+                    "w": int(raw_cx) / slide_width * 100,
+                    "h": int(raw_cy) / slide_height * 100,
                 }
                 for key in values:
                     if key in changes:
@@ -218,5 +230,9 @@ def patch_pptx(data, patches):
                     if item.filename in changed
                     else source.read(item)
                 )
-                target.writestr(item, value)
-    return output.getvalue()
+                info = zipfile.ZipInfo(item.filename, date_time=item.date_time)
+                info.compress_type = zipfile.ZIP_DEFLATED
+                target.writestr(info, value)
+    result = output.getvalue()
+    _guard_ooxml(result)
+    return result

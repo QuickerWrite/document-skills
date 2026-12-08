@@ -3,6 +3,7 @@
 from io import BytesIO, StringIO
 import csv
 import math
+import re
 from copy import copy
 from openpyxl import Workbook, load_workbook
 from openpyxl.chart import BarChart, LineChart, Reference
@@ -75,8 +76,12 @@ def create_xlsx(spec):
                 raise ValueError("Column width must be 1 to 255")
             bounds(col + "1")
             ws.column_dimensions[col].width = width
-        for item in sheet.get("styles", []):
-            apply_style(ws, item)
+        styles = sheet.get("styles", [])
+        if len(styles) > 1000:
+            raise ValueError("Expected at most 1000 styles per sheet")
+        styled_cells = 0
+        for item in styles:
+            styled_cells = apply_style(ws, item, styled_cells)
         for item in sheet.get("charts", []):
             chart_type = item.get("type", "bar")
             if chart_type not in {"bar", "line"}:
@@ -101,28 +106,40 @@ def create_xlsx(spec):
     return save(workbook)
 
 
-def apply_style(ws, item):
+def _hex_color(value: str) -> str:
+    if not isinstance(value, str) or not re.fullmatch(r"#?[0-9a-fA-F]{6}([0-9a-fA-F]{2})?", value.strip()):
+        raise ValueError("Expected hex color value")
+    return value.strip().lstrip("#").upper()
+
+
+def apply_style(ws, item, styled_cells=0):
     allowed = {"range", "bold", "font_color", "fill", "number_format", "wrap_text"}
     if set(item) - allowed:
         raise ValueError("Unsupported style property")
     a, b, c, d = bounds(item["range"])
+    styled_cells += (c - a + 1) * (d - b + 1)
+    if styled_cells > MAX_CELLS:
+        raise ValueError("Styled cells exceed 200000 cell limit")
+    font_color = _hex_color(item["font_color"]) if "font_color" in item else None
+    fill_color = _hex_color(item["fill"]) if "fill" in item else None
     for row in ws.iter_rows(min_row=b, max_row=d, min_col=a, max_col=c):
         for cell in row:
-            if "bold" in item or "font_color" in item:
+            if "bold" in item or font_color is not None:
                 font = copy(cell.font)
                 if "bold" in item:
                     font.bold = item["bold"]
-                if "font_color" in item:
-                    font.color = item["font_color"].lstrip("#")
+                if font_color is not None:
+                    font.color = font_color
                 cell.font = font
-            if "fill" in item:
-                cell.fill = PatternFill("solid", fgColor=item["fill"].lstrip("#"))
+            if fill_color is not None:
+                cell.fill = PatternFill("solid", fgColor=fill_color)
             if "number_format" in item:
                 cell.number_format = item["number_format"]
             if "wrap_text" in item:
                 alignment = copy(cell.alignment)
                 alignment.wrap_text = item["wrap_text"]
                 cell.alignment = alignment
+    return styled_cells
 
 
 def inspect_xlsx(data, sheet=None, cell_range="A1:T50"):
@@ -173,18 +190,22 @@ def edit_xlsx(data, changes):
     if not isinstance(changes, list) or not 1 <= len(changes) <= 1000:
         raise ValueError("Expected 1 to 1000 changes")
     wb = load_workbook(BytesIO(data))
-    for change in changes:
-        ws = wb[change["sheet"]]
-        if "cell" in change:
-            a, b, c, d = bounds(change["cell"])
-            if (a, b) != (c, d):
-                raise ValueError("Expected one cell")
-            set_cell(ws.cell(b, a), change["value"])
-        elif "style" in change:
-            apply_style(ws, change["style"])
-        else:
-            raise ValueError("Expected cell/value or style")
-    return save(wb)
+    try:
+        styled_cells = 0
+        for change in changes:
+            ws = wb[change["sheet"]]
+            if "cell" in change:
+                a, b, c, d = bounds(change["cell"])
+                if (a, b) != (c, d):
+                    raise ValueError("Expected one cell")
+                set_cell(ws.cell(b, a), change["value"])
+            elif "style" in change:
+                styled_cells = apply_style(ws, change["style"], styled_cells)
+            else:
+                raise ValueError("Expected cell/value or style")
+        return save(wb)
+    finally:
+        wb.close()
 
 
 def csv_to_xlsx(text, sheet="Data"):
