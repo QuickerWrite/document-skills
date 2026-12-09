@@ -1,30 +1,60 @@
-# Excel commands and schema
+# Excel (`.xlsx` & `.csv`) Workflows & Complete Edit Reference
 
-Run from a checkout after `pip install .` (the package does not require the application server).
+## Commands
 
 ```sh
-document-skills create budget.json budget.xlsx
-document-skills inspect budget.xlsx --sheet Budget --range A1:C5
-document-skills edit budget.xlsx revised.xlsx --changes changes.json
-document-skills recalculate revised.xlsx calculated.xlsx
-document-skills render calculated.xlsx calculated.pdf
-document-skills preview calculated.pdf page.png --page 1
-document-skills csv-import input.csv imported.xlsx
-document-skills csv-export calculated.xlsx output.csv --sheet Budget --range A1:C5
+# 1. Inspect sheets, formulas, and cached values separately
+document-skills inspect budget.xlsx --sheet Budget --range A1:T50
+
+# 2. Create a workbook from JSON spec or CSV
+document-skills create examples/budget.json budget.xlsx
+document-skills csv-import raw.csv imported.xlsx
+document-skills csv-export budget.xlsx exported.csv --sheet Budget --range A1:F50
+
+# 3. Apply structured edits (see full operation list below)
+document-skills edit budget.xlsx budget-v2.xlsx --changes changes.json
+
+# 4. Recalculate formulas (LibreOffice), audit errors, validate, and visually verify
+document-skills recalculate budget-v2.xlsx calc.xlsx
+document-skills audit calc.xlsx
+document-skills validate calc.xlsx
+document-skills render calc.xlsx calc.pdf
+document-skills contact-sheet calc.pdf sheet-qa.png --cols 2 --width 700
 ```
 
-Create input:
+## Complete `changes.json` Edit Operations
+
+`changes.json` is a JSON array of 1–1,000 operations. Formulas always use explicit `{"formula": "=SUM(B2:B10)"}` objects.
+
+| `op` | Purpose | Required & Optional Fields |
+| :--- | :--- | :--- |
+| `set_cell` *(or legacy `{sheet, cell, value}`)* | Set one cell to a literal or `{"formula": "=..."}` | `sheet`, `cell`, `value` |
+| `set_range` | Bulk-write a 2D array starting at `start_cell` | `sheet`, `start_cell` (e.g. `"A2"`), `rows` (2D array) |
+| `style` *(or legacy `{sheet, style}`)* | Style a range of cells | `sheet`, `style`: `{range, bold?, italic?, font_size?, font_name?, font_color?, fill?, number_format?, wrap_text?, align?, valign?, border?}` |
+| `add_sheet` | Create a new worksheet | `name`, optional `index`, `rows` (2D array) |
+| `rename_sheet` | Rename an existing worksheet | `sheet`, `new_name` |
+| `delete_sheet` | Remove a worksheet (cannot delete last sheet) | `sheet` |
+| `copy_sheet` | Duplicate an existing worksheet | `sheet`, `new_name` |
+| `insert_rows` / `delete_rows` | Insert or delete rows at 1-based `row` | `sheet`, `row`, optional `amount` (`1`) |
+| `insert_cols` / `delete_cols` | Insert or delete columns at `col` (1-based or letter) | `sheet`, `col`, optional `amount` (`1`) |
+| `merge_cells` / `unmerge_cells` | Merge or unmerge an A1 range | `sheet`, `range` |
+| `set_column_widths` | Set explicit widths (`1..255`) | `sheet`, `widths`: `{"A": 24, "B": 14}` |
+| `auto_fit_columns` | Auto-fit column widths (CJK-aware) | `sheet`, optional `min_width` (`8`), `max_width` (`50`) |
+| `set_row_heights` | Set explicit row heights | `sheet`, `heights`: `{"1": 28}` |
+| `freeze_panes` | Freeze header rows/cols (`null` to clear) | `sheet`, `cell` (e.g. `"A2"`) |
+| `set_auto_filter` | Enable/disable auto-filter | `sheet`, optional `range`, `enabled` (`true`) |
+| `add_chart` | Insert a native `bar`, `line`, `pie`, or `scatter` chart | `sheet`, `chart`: `{type, data, categories?, title?, anchor?}` |
+| `find_replace` | Replace literal string values (skips formulas) | `find`, `replace`, optional `sheet` (all sheets if omitted) |
+
+### Example `changes.json`
+
 ```json
-{"sheets":[{"name":"Budget","rows":[["Item","Cost"],["Books",120],["Travel",80],["Total",{"formula":"=SUM(B2:B3)"}]],"freeze_panes":"A2","auto_filter":true,"widths":{"A":24,"B":18},"styles":[{"range":"A1:B1","bold":true,"fill":"17365D","font_color":"FFFFFF"},{"range":"B2:B4","number_format":"#,##0.00"}],"charts":[{"type":"bar","title":"Costs","data":"B1:B3","categories":"A2:A3","anchor":"D2"}]}]}
+[
+  {"op": "add_sheet", "name": "Summary", "rows": [["Metric", "Amount"], ["Total", {"formula": "=SUM(Budget!B2:B10)"}]]},
+  {"op": "style", "sheet": "Summary", "style": {"range": "A1:B1", "bold": true, "fill": "E2E8F0", "border": "thin", "align": "center"}},
+  {"op": "style", "sheet": "Summary", "style": {"range": "B2:B2", "number_format": "#,##0.00"}},
+  {"op": "freeze_panes", "sheet": "Summary", "cell": "A2"},
+  {"op": "auto_fit_columns", "sheet": "Summary"},
+  {"op": "add_chart", "sheet": "Budget", "chart": {"type": "bar", "data": "B1:B4", "categories": "A2:A4", "title": "Cost Breakdown", "anchor": "D2"}}
+]
 ```
-
-Edit input:
-```json
-[{"sheet":"Budget","cell":"B2","value":150},{"sheet":"Budget","style":{"range":"B2:B4","number_format":"#,##0.00"}}]
-```
-
-Styles: `bold`, `font_color`, `fill` (RGB), `number_format`, `wrap_text`. Charts: `bar` or `line`, data first row is series heading. Ranges must be bounded A1 ranges, not whole columns. Workbook creation supports up to 200,000 cells and 100 sheets; each inspected/style range is bounded to 200,000 cells.
-
-CSV import preserves strings and leading zeros. CSV export uses cached values, prefixes potentially executable textual values with an apostrophe, and does not preserve formatting. Recalculate before exporting formulas; missing formula caches otherwise become empty fields. A1:T50 is the default export/inspection range; always select the complete intended range.
-
-Errors are reported from Excel's cell type, not by searching ordinary text for an error-looking phrase. Inspection is range-limited: examine every relevant sheet/range for complete coverage. There is no built-in financial formula evaluator or guarantee of Excel/LibreOffice parity.
