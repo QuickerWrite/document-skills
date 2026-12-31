@@ -3,6 +3,7 @@
 import base64
 import io
 import logging
+from functools import partial
 from typing import Any, cast
 
 from pptx import Presentation
@@ -281,6 +282,20 @@ def _extract_layout_elements(meta: dict | None) -> list[dict]:
     if isinstance(raw_elements, list):
         return [item for item in raw_elements if isinstance(item, dict)]
     return []
+
+
+def _layout_element_has_body(element: dict) -> bool:
+    """判断自定义布局是否已有正文，避免覆盖已有内容或留下空白页。"""
+    kind = str(element.get("kind") or element.get("type") or "").lower()
+    if kind in {"list", "numbered_list"}:
+        items = element.get("items")
+        return isinstance(items, list) and any(str(item).strip() for item in items)
+    if kind in {"text", "callout", "quote", "shape", "icon_text"}:
+        return bool(str(element.get("text") or "").strip())
+    if kind == "table":
+        rows = element.get("rows")
+        return bool(isinstance(rows, list) and rows)
+    return False
 
 
 def _ensure_foreground_image_slot(
@@ -819,32 +834,14 @@ def _render_layout_elements(
                 box, element.get("background_color"), element.get("border_color")
             )
 
-        if kind == "list":
-            lines = items if items else ([text] if text else [])
-            for idx, line in enumerate(lines):
-                paragraph = tf.paragraphs[0] if idx == 0 else tf.add_paragraph()
-                paragraph.text = line
+        lines = items if kind == "list" else [text]
+        for idx, line in enumerate(lines):
+            paragraph = tf.paragraphs[0] if idx == 0 else tf.add_paragraph()
+            paragraph.text = line
+            if kind == "list":
                 paragraph.level = max(
                     0, min(8, int(_safe_float(element.get("level"), 0)))
                 )
-                paragraph.font.name = font_name
-                paragraph.font.size = PptPt(max(12, font_size))
-                paragraph.font.color.rgb = PptRGB(*color_rgb)
-                paragraph.font.bold = bold
-                paragraph.font.italic = italic
-                paragraph.font.underline = underline
-                if align is not None:
-                    paragraph.alignment = align
-                if line_spacing > 0:
-                    try:
-                        paragraph.line_spacing = line_spacing
-                    except Exception:
-                        logger.debug(
-                            "could not apply PPT list line spacing", exc_info=True
-                        )
-        else:
-            paragraph = tf.paragraphs[0]
-            paragraph.text = text
             paragraph.font.name = font_name
             paragraph.font.size = PptPt(max(12, font_size))
             paragraph.font.color.rgb = PptRGB(*color_rgb)
@@ -857,7 +854,7 @@ def _render_layout_elements(
                 try:
                     paragraph.line_spacing = line_spacing
                 except Exception:
-                    logger.debug("could not apply PPT text line spacing", exc_info=True)
+                    logger.debug("could not apply PPT %s line spacing", kind, exc_info=True)
 
         if animation:
             _apply_element_animation(slide, box, animation)
@@ -872,11 +869,7 @@ def _build_fallback_layout_elements(
 ) -> list[dict]:
     from .locale import infer_text_language, localized_text
 
-    lines = [
-        strip_markdown(str(item)).strip()
-        for item in bullets
-        if strip_markdown(str(item)).strip()
-    ]
+    lines = [line for item in bullets if (line := strip_markdown(str(item)).strip())]
     if not lines:
         language = infer_text_language(slide_title, "zh-CN")
         lines = [
@@ -895,32 +888,6 @@ def _build_fallback_layout_elements(
                 },
             )
         ]
-
-    if variant == "split":
-        # A split layout needs two distinct regions, not a duplicate of the first fact.
-        elements = [
-            {
-                "kind": "title",
-                "text": slide_title,
-                "x": 6,
-                "y": 5,
-                "w": 88,
-                "h": 10,
-                "font_size": 32,
-            },
-            {
-                "kind": "list",
-                "items": lines,
-                "x": 6,
-                "y": 20,
-                "w": 48 if has_image else 88,
-                "h": 66,
-                "font_size": 22,
-            },
-        ]
-        if has_image:
-            elements.append({"kind": "image", "x": 58, "y": 22, "w": 34, "h": 60})
-        return elements
 
     if variant == "focus":
         elements = [
@@ -963,6 +930,7 @@ def _build_fallback_layout_elements(
             elements.append({"kind": "image", "x": 62, "y": 52, "w": 28, "h": 32})
         return elements
 
+    split = variant == "split"
     elements = [
         {
             "kind": "title",
@@ -971,20 +939,23 @@ def _build_fallback_layout_elements(
             "y": 5,
             "w": 88,
             "h": 10,
-            "font_size": 30,
+            "font_size": 32 if split else 30,
         },
         {
             "kind": "list",
             "items": lines,
             "x": 6,
             "y": 20,
-            "w": 52 if has_image else 88,
+            "w": (48 if split else 52) if has_image else 88,
             "h": 66,
-            "font_size": 18,
+            "font_size": 22 if split else 18,
         },
     ]
     if has_image:
-        elements.append({"kind": "image", "x": 60, "y": 22, "w": 34, "h": 56})
+        elements.append(
+            {"kind": "image", "x": 58 if split else 60, "y": 22, "w": 34,
+             "h": 60 if split else 56}
+        )
     return elements
 
 
@@ -1240,7 +1211,6 @@ def render_ppt(
         )
 
         if kind == "slide":
-            slide = None
             slide_title = meta.get("title") or text
             bullets = meta.get("bullets") or meta.get("content") or []
             bullets_list = (
@@ -1269,6 +1239,29 @@ def render_ppt(
             ):
                 bullets_list = [text]
 
+            # 所有布局共用同一张幻灯片。自定义元素无效时直接在该页绘制备用布局。
+            slide = _add_content_slide()
+            slide_background = _resolve_slide_background(meta)
+            _apply_slide_background(slide, slide_background)
+            if background_image_bytes is not None:
+                _apply_slide_background_image(
+                    slide, background_image_bytes, slide_width, slide_height
+                )
+            slide_transition = str(meta.get("transition") or "fade").strip().lower()
+            _apply_slide_transition(slide, slide_transition)
+            render_elements = partial(
+                _render_layout_elements,
+                slide,
+                slide_width=slide_width,
+                slide_height=slide_height,
+                default_font_name=font_name,
+                default_font_size=max(14.0, font_size - 2),
+                default_color_rgb=color_rgb,
+                image_bytes=image_bytes,
+                has_background_image=background_image_bytes is not None,
+                slide_bg_rgb=slide_background or inherited_background,
+            )
+
             if layout_elements:
                 image_mode = str(meta.get("image_mode") or "").strip().lower()
                 layout_elements = _ensure_foreground_image_slot(
@@ -1277,66 +1270,14 @@ def render_ppt(
                     enabled=isinstance(image_bytes, (bytes, bytearray))
                     and image_mode in {"search", "generate"},
                 )
-                slide = _add_content_slide()
-                _apply_slide_background(slide, _resolve_slide_background(meta))
-                if background_image_bytes is not None:
-                    _apply_slide_background_image(
-                        slide, background_image_bytes, slide_width, slide_height
+                if render_elements(layout_elements):
+                    # 只有标题或装饰时，补上已有的正文。
+                    has_body_content = any(
+                        _layout_element_has_body(element)
+                        for element in layout_elements
+                        if isinstance(element, dict)
                     )
-                slide_transition = str(meta.get("transition") or "fade").strip().lower()
-                _apply_slide_transition(slide, slide_transition)
-                rendered = _render_layout_elements(
-                    slide,
-                    layout_elements,
-                    slide_width,
-                    slide_height,
-                    font_name,
-                    max(14.0, font_size - 2),
-                    color_rgb,
-                    image_bytes,
-                    has_background_image=background_image_bytes is not None,
-                    slide_bg_rgb=_resolve_slide_background(meta)
-                    or inherited_background,
-                )
-                if rendered:
-                    # 检测 title-only 布局：若自定义 elements 仅有标题/分割线/图片，
-                    # 或虽有正文类元素但内容为空，则把 bullets 作为 list 元素合入后再渲染一次，
-                    # 避免只显示标题的空壳页。
-                    _kind = lambda e: str(e.get("kind") or e.get("type") or "").lower()
-                    _CONTENT_KINDS = {
-                        "list",
-                        "text",
-                        "callout",
-                        "table",
-                        "shape",
-                        "numbered_list",
-                        "quote",
-                        "icon_text",
-                    }
-
-                    def _el_has_content(el: dict) -> bool:
-                        k = _kind(el)
-                        if k in {"list", "numbered_list"}:
-                            items = el.get("items")
-                            return bool(
-                                isinstance(items, list)
-                                and any(str(i).strip() for i in items)
-                            )
-                        if k in {"text", "callout", "quote"}:
-                            return bool(str(el.get("text") or "").strip())
-                        if k == "table":
-                            rows = el.get("rows")
-                            return bool(isinstance(rows, list) and rows)
-                        if k in {"shape", "icon_text"}:
-                            return bool(str(el.get("text") or "").strip())
-                        return False
-
-                    _has_real_content = any(
-                        _kind(e) in _CONTENT_KINDS and _el_has_content(e)
-                        for e in layout_elements
-                        if isinstance(e, dict)
-                    )
-                    if not _has_real_content and bullets_list:
+                    if not has_body_content and bullets_list:
                         fallback_content = {
                             "kind": "list",
                             "items": bullets_list,
@@ -1346,21 +1287,7 @@ def render_ppt(
                             "h": 66,
                             "font_size": 18,
                         }
-                        layout_elements.append(fallback_content)
-                        _render_layout_elements(
-                            slide,
-                            [fallback_content],
-                            slide_width,
-                            slide_height,
-                            font_name,
-                            max(14.0, font_size - 2),
-                            color_rgb,
-                            image_bytes,
-                            has_background_image=background_image_bytes is not None,
-                            slide_bg_rgb=_resolve_slide_background(meta)
-                            or inherited_background,
-                        )
-
+                        render_elements([fallback_content])
                     continue
 
             variant_raw = str(meta.get("layout_variant") or "").strip().lower()
@@ -1373,29 +1300,7 @@ def render_ppt(
             fallback_elements = _build_fallback_layout_elements(
                 slide_title, bullets_list, variant, image_bytes is not None
             )
-            # 未知/空的自定义元素回退到现有页面，
-            # 而不是静默地额外添加一张空白幻灯片。
-            if slide is None:
-                slide = _add_content_slide()
-                _apply_slide_background(slide, _resolve_slide_background(meta))
-                if background_image_bytes is not None:
-                    _apply_slide_background_image(
-                        slide, background_image_bytes, slide_width, slide_height
-                    )
-                slide_transition = str(meta.get("transition") or "fade").strip().lower()
-                _apply_slide_transition(slide, slide_transition)
-            _render_layout_elements(
-                slide,
-                fallback_elements,
-                slide_width,
-                slide_height,
-                font_name,
-                max(14.0, font_size - 2),
-                color_rgb,
-                image_bytes,
-                has_background_image=background_image_bytes is not None,
-                slide_bg_rgb=_resolve_slide_background(meta) or inherited_background,
-            )
+            render_elements(fallback_elements)
             if isinstance(image_bytes, (bytes, bytearray)) and not any(
                 str(el.get("kind") or el.get("type") or "").lower() == "image"
                 for el in fallback_elements

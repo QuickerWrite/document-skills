@@ -7,6 +7,8 @@ import zipfile
 from lxml import etree
 from pptx import Presentation
 
+from .pptx_text_styles import FILL_TAGS
+
 NS = {
     "p": "http://schemas.openxmlformats.org/presentationml/2006/main",
     "a": "http://schemas.openxmlformats.org/drawingml/2006/main",
@@ -468,14 +470,7 @@ def patch_pptx(data, patches):
                         if not re.fullmatch(r"#[0-9a-fA-F]{6}", str(changes["color"])):
                             raise ValueError("color must be #RRGGBB")
                         for child in list(props):
-                            if etree.QName(child).localname in {
-                                "solidFill",
-                                "noFill",
-                                "gradFill",
-                                "pattFill",
-                                "blipFill",
-                                "grpFill",
-                            }:
+                            if etree.QName(child).localname in FILL_TAGS:
                                 props.remove(child)
                         fill = etree.Element("{%s}solidFill" % NS["a"])
                         props.insert(0, fill)

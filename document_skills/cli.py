@@ -56,20 +56,7 @@ def main(argv=None):
     ):
         p = sub.add_parser(cmd)
         p.add_argument("input", type=Path)
-        if cmd in (
-            "create",
-            "edit",
-            "render",
-            "preview",
-            "contact-sheet",
-            "recalculate",
-            "csv-import",
-            "csv-export",
-            "pdf-split",
-            "pdf-rotate",
-            "pdf-delete",
-            "pdf-reorder",
-        ):
+        if cmd not in ("inspect", "validate", "audit", "pdf-search"):
             p.add_argument("output", type=Path)
             p.add_argument("--overwrite", action="store_true")
         if cmd == "edit":
@@ -135,15 +122,9 @@ def main(argv=None):
             kind = args.output.suffix.lower()
             if kind == ".xlsx":
                 result = create_xlsx(spec)
-            elif kind == ".docx":
-                result = render_word(
-                    spec.get("title", ""),
-                    spec["content"],
-                    spec.get("styles", {}),
-                    spec.get("options", {}),
-                )
-            elif kind == ".pptx":
-                result = render_ppt(
+            elif kind in (".docx", ".pptx"):
+                render = render_word if kind == ".docx" else render_ppt
+                result = render(
                     spec.get("title", ""),
                     spec["content"],
                     spec.get("styles", {}),

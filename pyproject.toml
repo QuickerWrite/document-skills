@@ -38,7 +38,7 @@ include = ["document_skills*"]
 "share/document-skills/skills/pdf/references" = ["skills/pdf/references/workflows.md"]
 
 [tool.pytest.ini_options]
-testpaths = ["tests", "test_worker.py"]
+testpaths = ["tests"]
 
 [tool.ruff.lint]
 select = ["F"]

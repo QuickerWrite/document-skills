@@ -43,14 +43,14 @@ def _set_cell_shading(cell, fill_hex: str) -> None:
     color = fill_hex.strip().lstrip("#").upper()
     if len(color) != 6:
         raise ValueError(f"Expected 6-digit hex fill color, got: {fill_hex}")
-    tcPr = cell._tc.get_or_add_tcPr()
-    for existing in tcPr.findall(qn("w:shd")):
-        tcPr.remove(existing)
+    cell_properties = cell._tc.get_or_add_tcPr()
+    for existing in cell_properties.findall(qn("w:shd")):
+        cell_properties.remove(existing)
     shd = OxmlElement("w:shd")
     shd.set(qn("w:val"), "clear")
     shd.set(qn("w:color"), "auto")
     shd.set(qn("w:fill"), color)
-    tcPr.append(shd)
+    cell_properties.append(shd)
 
 
 def _apply_paragraph_format(paragraph, spec: dict) -> None:

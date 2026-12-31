@@ -352,51 +352,30 @@ def render_word(
         end.set(qn("w:fldCharType"), "end")
         run._r.extend((begin, instruction, end))
 
-    header_text = str(render_options.get("header_text") or "").strip()
-    if header_text:
-        header_options = (
-            render_options.get("header")
-            if isinstance(render_options.get("header"), dict)
-            else {}
-        )
-        header_p = section.header.paragraphs[0]
-        header_p.alignment = _alignment(header_options.get("alignment", "center"))
-        _apply_run_style(
-            header_p.add_run(header_text),
-            str(header_options.get("font_name") or body_font_name),
-            float(header_options.get("font_size") or max(body_font_size - 2, 8)),
-            parse_hex_color(
-                str(header_options.get("color") or "#000000"), body_color_rgb
-            ),
-            bool(header_options.get("bold", False)),
-            bool(header_options.get("italic", False)),
-            underline=bool(header_options.get("underline", False)),
-        )
-    footer_text = str(render_options.get("footer_text") or "").strip()
-    if footer_text or bool(render_options.get("show_page_numbers", False)):
-        footer_options = (
-            render_options.get("footer")
-            if isinstance(render_options.get("footer"), dict)
-            else {}
-        )
-        footer_p = section.footer.paragraphs[0]
-        footer_p.alignment = _alignment(footer_options.get("alignment", "center"))
-        if footer_text:
+    for region in ("header", "footer"):
+        text = str(render_options.get(f"{region}_text") or "").strip()
+        page_numbers = region == "footer" and render_options.get("show_page_numbers", False)
+        if not text and not page_numbers:
+            continue
+        style = render_options.get(region)
+        if not isinstance(style, dict):
+            style = {}
+        paragraph = getattr(section, region).paragraphs[0]
+        paragraph.alignment = _alignment(style.get("alignment", "center"))
+        if text:
             _apply_run_style(
-                footer_p.add_run(footer_text),
-                str(footer_options.get("font_name") or body_font_name),
-                float(footer_options.get("font_size") or max(body_font_size - 2, 8)),
-                parse_hex_color(
-                    str(footer_options.get("color") or "#000000"), body_color_rgb
-                ),
-                bool(footer_options.get("bold", False)),
-                bool(footer_options.get("italic", False)),
-                underline=bool(footer_options.get("underline", False)),
+                paragraph.add_run(text),
+                str(style.get("font_name") or body_font_name),
+                float(style.get("font_size") or max(body_font_size - 2, 8)),
+                parse_hex_color(str(style.get("color") or "#000000"), body_color_rgb),
+                bool(style.get("bold", False)),
+                bool(style.get("italic", False)),
+                underline=bool(style.get("underline", False)),
             )
-        if footer_text and bool(render_options.get("show_page_numbers", False)):
-            footer_p.add_run(" · ")
-        if bool(render_options.get("show_page_numbers", False)):
-            _append_page_number(footer_p)
+        if page_numbers:
+            if text:
+                paragraph.add_run(" · ")
+            _append_page_number(paragraph)
 
     title_options = (
         render_options.get("title")
